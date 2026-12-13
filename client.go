@@ -13,11 +13,11 @@ import (
 )
 
 const (
-	defaultBaseURL = "https://api.oura.com"
+	defaultBaseURL = "https://api.ourapayment.com"
 	version        = "0.1.0"
 )
 
-// Client is a server-side Oura client. It holds your secret key — never embed it
+// Client is a server-side OuraPayment client. It holds your secret key: never embed it
 // in a browser-facing program.
 type Client struct {
 	apiKey     string
@@ -26,6 +26,7 @@ type Client struct {
 	httpClient *http.Client
 
 	Payments *Payments
+	Refunds  *Refunds
 }
 
 // Option configures a Client.
@@ -38,13 +39,13 @@ func WithBaseURL(u string) Option { return func(c *Client) { c.baseURL = u } }
 // verification must remain enabled.
 func WithHTTPClient(h *http.Client) Option { return func(c *Client) { c.httpClient = h } }
 
-// WithMaxRetries sets retries for 429/5xx responses (default 2).
+// WithMaxRetries sets retries for network errors, 429 and 5xx on reads and keyed calls (default 2).
 func WithMaxRetries(n int) Option { return func(c *Client) { c.maxRetries = n } }
 
 // NewClient builds a Client. It returns an *Error if the key or base URL is invalid.
 func NewClient(apiKey string, opts ...Option) (*Client, error) {
 	if apiKey == "" {
-		return nil, &Error{Code: "VALIDATION_ERROR", Message: "An Oura API key is required", Status: 0}
+		return nil, &Error{Code: "VALIDATION_ERROR", Message: "An API key (sk_test_... or sk_live_...) is required", Status: 0}
 	}
 	c := &Client{
 		apiKey:     apiKey,
@@ -60,12 +61,8 @@ func NewClient(apiKey string, opts ...Option) (*Client, error) {
 		return nil, &Error{Code: "VALIDATION_ERROR", Message: "baseURL must use https (localhost may use http)", Status: 0}
 	}
 	c.Payments = &Payments{client: c}
+	c.Refunds = &Refunds{client: c}
 	return c, nil
-}
-
-// Balance returns the merchant's available/pending balance for the key's mode.
-func (c *Client) Balance() (map[string]any, error) {
-	return c.request("GET", "/v1/merchants/me/balance", "", nil, "")
 }
 
 func (c *Client) request(method, path, query string, body any, idempotencyKey string) (map[string]any, error) {
@@ -83,6 +80,8 @@ func (c *Client) request(method, path, query string, body any, idempotencyKey st
 		}
 	}
 
+	// Retrying is safe only when the server can tell a retry from a new request.
+	retryable := method == "GET" || idempotencyKey != ""
 	var lastErr error
 	for attempt := 0; attempt <= c.maxRetries; attempt++ {
 		req, err := http.NewRequest(method, endpoint, bytes.NewReader(payload))
@@ -91,7 +90,7 @@ func (c *Client) request(method, path, query string, body any, idempotencyKey st
 		}
 		req.Header.Set("Authorization", "Bearer "+c.apiKey)
 		req.Header.Set("Accept", "application/json")
-		req.Header.Set("User-Agent", "oura-go/"+version)
+		req.Header.Set("User-Agent", "ourapayment-go/"+version)
 		if payload != nil {
 			req.Header.Set("Content-Type", "application/json")
 		}
@@ -102,7 +101,7 @@ func (c *Client) request(method, path, query string, body any, idempotencyKey st
 		resp, err := c.httpClient.Do(req)
 		if err != nil {
 			lastErr = &Error{Code: "CONNECTION_ERROR", Message: err.Error(), Status: 0}
-			if attempt < c.maxRetries {
+			if retryable && attempt < c.maxRetries {
 				time.Sleep(backoff(attempt))
 				continue
 			}
@@ -124,7 +123,7 @@ func (c *Client) request(method, path, query string, body any, idempotencyKey st
 		}
 
 		apiErr := toError(resp.StatusCode, respBody, resp.Header.Get("X-Request-Id"))
-		if (resp.StatusCode == 429 || resp.StatusCode >= 500) && attempt < c.maxRetries {
+		if retryable && (resp.StatusCode == 429 || resp.StatusCode >= 500) && attempt < c.maxRetries {
 			lastErr = apiErr
 			time.Sleep(backoff(attempt))
 			continue
@@ -157,10 +156,13 @@ func toError(status int, body []byte, requestID string) *Error {
 	return &Error{Code: code, Message: message, Status: status, Details: parsed.Error.Details, RequestID: requestID}
 }
 
+// backoffUnit is one second; tests shorten it.
+var backoffUnit = time.Second
+
 func backoff(attempt int) time.Duration {
-	d := time.Duration(1<<uint(attempt)) * time.Second
-	if d > 4*time.Second {
-		d = 4 * time.Second
+	d := time.Duration(1<<uint(attempt)) * backoffUnit
+	if d > 4*backoffUnit {
+		d = 4 * backoffUnit
 	}
 	return d
 }

@@ -14,10 +14,14 @@ import (
 // DefaultToleranceSeconds is the replay window for webhook timestamps.
 const DefaultToleranceSeconds int64 = 300
 
-// Event is a verified webhook event.
+// Event is a verified webhook event. Type is one of payment.succeeded, payment.failed,
+// payment.expired, payment.cancelled. Data holds payment_id, status, amount, currency, method
+// and reference.
 type Event struct {
 	ID        string         `json:"id"`
 	Type      string         `json:"type"`
+	Livemode  bool           `json:"livemode"`
+	Account   string         `json:"account,omitempty"`
 	Data      map[string]any `json:"data"`
 	CreatedAt string         `json:"created_at"`
 }
@@ -30,7 +34,9 @@ func VerifyWebhook(payload, signatureHeader, secret string, toleranceSeconds int
 		return false
 	}
 
-	var tsStr, presented string
+	// t=<unix>,v1=<hex>[,v1=<hex>...]: one v1 per secret while a secret is being rotated.
+	var tsStr string
+	var presented []string
 	for _, segment := range strings.Split(signatureHeader, ",") {
 		kv := strings.SplitN(segment, "=", 2)
 		if len(kv) != 2 {
@@ -40,11 +46,13 @@ func VerifyWebhook(payload, signatureHeader, secret string, toleranceSeconds int
 		case "t":
 			tsStr = strings.TrimSpace(kv[1])
 		case "v1":
-			presented = strings.TrimSpace(kv[1])
+			if v := strings.TrimSpace(kv[1]); v != "" {
+				presented = append(presented, v)
+			}
 		}
 	}
 
-	if tsStr == "" || presented == "" {
+	if tsStr == "" || len(presented) == 0 {
 		return false
 	}
 
@@ -62,7 +70,12 @@ func VerifyWebhook(payload, signatureHeader, secret string, toleranceSeconds int
 	mac.Write([]byte(strconv.FormatInt(timestamp, 10) + "." + payload))
 	expected := hex.EncodeToString(mac.Sum(nil))
 
-	return subtle.ConstantTimeCompare([]byte(expected), []byte(presented)) == 1
+	for _, sig := range presented {
+		if subtle.ConstantTimeCompare([]byte(expected), []byte(sig)) == 1 {
+			return true
+		}
+	}
+	return false
 }
 
 // ConstructEvent verifies a webhook and unmarshals it. Returns an *Error on

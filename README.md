@@ -60,7 +60,8 @@ func ouraWebhook(w http.ResponseWriter, r *http.Request) {
 }
 ```
 
-Event types: `payment.succeeded`, `payment.failed`, `payment.expired`, `payment.cancelled`.
+Event types: `payment.succeeded`, `payment.failed`, `payment.expired`, `payment.cancelled`, and for refunds
+`refund.succeeded`, `refund.failed` and `refund.manual_required` (eSewa and Fonepay: finish it in their portal).
 
 ## Check the return URL
 
